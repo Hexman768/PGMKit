@@ -12,3 +12,18 @@ This lossy compression program uses the discrete cosine transform algorithm to c
 
 # Example
 ./main input.pgm output.dat
+
+## Invert an image
+
+Build the separate inverter from source and give it a different output path.
+
+```sh
+make -B invert
+./invert images/mandrill.pgm negative.pgm
+./invert images/UCM.pgm negative.ppm
+bash tests/invert.bash
+```
+
+The inverter reads the file header to distinguish plain grayscale (P2),
+binary grayscale (P5) and binary RGB (P6). It preserves the input format
+and subtracts each sample from the image's maximum value.

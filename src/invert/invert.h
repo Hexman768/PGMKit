@@ -4,18 +4,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define LEN 128
-
-#ifndef U8
-#define U8 unsigned char
-#endif
-
 /*
- * Type structure that represents the PGM image header information
+ * Header for P2 (plain gray), P5 (raw gray) or P6 (raw RGB).
  *
  * width : Image width
  * height: Image height
- * max   : Max grey value
+ * max   : Maximum value of each sample
  */
 typedef struct _pgm_head_t {
     int format;
@@ -25,24 +19,15 @@ typedef struct _pgm_head_t {
 } pgm_head_t;
 
 /*
- * Reads PGM header data from file into header struct.
- *
- * fp  : File pointer
- * head: Image header struct
- *
- * returns: pointer to pgm image header structure.
+ * Read the header, leaving fp at the first sample. Returns NULL on error.
  */
 pgm_head_t *read_pgm_head(FILE *fp);
 
 /*
- * Inverts the colors of the given pgm image and writes them out using the 
- * file name given in the command line arguments.
- *
- * fp_in   : input file pointer
- * fp_out  : output file pointer
- * img_head: pgm image header structure
+ * Write the header and inverted samples, preserving the input format.
+ * Return zero on success or a nonzero status on a read or write error.
  */
-void pgm_img_inv(FILE *fp_in, FILE *fp_out, pgm_head_t *img_head);
+int pgm_img_inv(FILE *fp_in, FILE *fp_out, const pgm_head_t *img_head);
 
 #endif
 

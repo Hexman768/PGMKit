@@ -1,102 +1,134 @@
 #include "invert.h"
 
-void print_pgm_head(pgm_head_t *head) {
-    printf("header: %d\n", head->format);
-    printf("width: %d\n", head->width);
-    printf("height: %d\n", head->height);
-    printf("max: %d\n", head->max);
+#include <ctype.h>
+#include <limits.h>
+
+/* Skip comments in the header and plain raster, never in binary samples. */
+static int next_char(FILE *fp) {
+    int c = fgetc(fp);
+    if (c == '#') {
+        do {
+            c = fgetc(fp);
+        } while (c != '\n' && c != '\r' && c != EOF);
+    }
+    return c;
+}
+
+static int read_number(FILE *fp) {
+    int c;
+    do {
+        c = next_char(fp);
+    } while (isspace(c));
+    if (!isdigit(c))
+        return -1;
+
+    int value = 0;
+    do {
+        int digit = c - '0';
+        if (value > (INT_MAX - digit) / 10)
+            return -1;
+        value = value * 10 + digit;
+        c = next_char(fp);
+    } while (isdigit(c));
+
+    /* Consume just one separator after maxval: the first byte may be whitespace. */
+    return isspace(c) || c == EOF ? value : -1;
 }
 
 pgm_head_t *read_pgm_head(FILE *fp) {
-    int format;
-    int width;
-    int height;
-    char line[LEN];
+    if (fgetc(fp) != 'P')
+        return NULL;
+    int format = fgetc(fp);
+    if ((format != '2' && format != '5' && format != '6') || !isspace(next_char(fp)))
+        return NULL;
+
+    int width = read_number(fp);
+    int height = read_number(fp);
+    int max = read_number(fp);
+    if (width < 1 || height < 1 || max < 1 || max > 65535)
+        return NULL;
 
     pgm_head_t *head = malloc(sizeof(*head));
-
-    fgets(line, LEN, fp);
-    printf("format line: %s\n", line);
-    sscanf(line, "P%d\n", &head->format);
-    printf("header format: %d\n", head->format);
-
-    // skip comments
-    fgets(line, LEN, fp);
-    while (line[0] == '#') {
-        fgets(line, LEN, fp);
-    }
-
-    // read width and height
-    sscanf(line, "%d %d\n", &head->width, &head->height);
-
-    // read max value 
-    fgets(line, LEN, fp);
-    sscanf(line, "%d\n", &head->max);
-
-    // debug values
-    printf("P%d\n %d %d\n %d\n", head->format, head->width, head->height, head->max);
-
+    if (head)
+        *head = (pgm_head_t){format - '0', width, height, max};
     return head;
 }
 
-void pgm_img_inv(FILE *fp_in, FILE *fp_out, pgm_head_t *img_head) {
-    int *buffer = malloc(sizeof(int) * img_head->width * img_head->height);
+static int read_sample(FILE *fp, const pgm_head_t *head) {
+    if (head->format == 2)
+        return read_number(fp);
 
-    // read all data into buffer
-    int i, j = 0;
-    for (i = 0; i < (img_head->width * img_head->height * sizeof(int)); i++) {
-        fscanf(fp_in, "%d", &buffer[i]);
-    }
+    int first = fgetc(fp);
+    if (first == EOF || head->max < 256)
+        return first;
 
-    printf("%d", *buffer);
-
-    fprintf(fp_out, "P2 \n %d %d \n %d \n", img_head->width, img_head->height, img_head->max);
-
-    // Create negative PGM image using pixel value
-    for (i = 0; i < img_head->height; i++) {
-        for (j = 0; j < img_head->width; j++) 
-            fprintf(fp_out, "%d ", (255 - buffer[i * img_head->width + j]));
-        fprintf(fp_out, "\n");
-    }
-
-    free(buffer);
+    /* Two-byte Netpbm samples are stored most significant byte first. */
+    int second = fgetc(fp);
+    return second == EOF ? EOF : (first << 8) | second;
 }
 
-int main(int argc, char **argv) { 
-    FILE *fp_in;
-    FILE *fp_out;
+int pgm_img_inv(FILE *fp_in, FILE *fp_out, const pgm_head_t *head) {
+    int channels = head->format == 6 ? 3 : 1;
+    if (fprintf(fp_out, "P%d\n%d %d\n%d\n", head->format, head->width,
+                head->height, head->max) < 0)
+        return 1;
 
-    if (argc < 3) {
-        fprintf(stderr, "Usage: ./dct <input file path> <output file path>\n");
+    for (int y = 0; y < head->height; y++) {
+        for (int x = 0; x < head->width; x++) {
+            for (int channel = 0; channel < channels; channel++) {
+                int sample = read_sample(fp_in, head);
+                if (sample < 0 || sample > head->max)
+                    return 1;
+                int inverted = head->max - sample;
+                if (head->format == 2) {
+                    int line_end = x == head->width - 1 || (x + 1) % 10 == 0;
+                    if (fprintf(fp_out, "%d%c", inverted, line_end ? '\n' : ' ') < 0)
+                        return 1;
+                } else {
+                    if (head->max >= 256 && fputc(inverted >> 8, fp_out) == EOF)
+                        return 1;
+                    if (fputc(inverted & 255, fp_out) == EOF)
+                        return 1;
+                }
+            }
+        }
+    }
+    return ferror(fp_in) || ferror(fp_out);
+}
+
+int main(int argc, char **argv) {
+    if (argc != 3) {
+        fprintf(stderr, "Usage: %s <input file path> <output file path>\n", argv[0]);
         return 1;
     }
 
-    if ((fp_in = fopen(argv[1], "r")) == NULL) {
-        fprintf(stderr, "No such file or directory\n");
+    FILE *fp_in = fopen(argv[1], "rb");
+    if (!fp_in) {
+        perror(argv[1]);
         return 2;
     }
 
-    if ((fp_out = fopen(argv[2], "wb")) == NULL) {
-        fprintf(stderr, "No such file or directory\n");
-        return 2;
-    }
-
-    pgm_head_t *img_head = read_pgm_head(fp_in);
-    print_pgm_head(img_head);
-
-    if (img_head == NULL) {
-        fprintf(stderr, "Error reading pgm head\n");
+    pgm_head_t *head = read_pgm_head(fp_in);
+    if (!head) {
+        fprintf(stderr, "Expected a valid P2, P5 or P6 header\n");
+        fclose(fp_in);
         return 3;
     }
 
-    // invert pgm image colors
-    pgm_img_inv(fp_in, fp_out, img_head);
+    FILE *fp_out = fopen(argv[2], "wb");
+    if (!fp_out) {
+        perror(argv[2]);
+        fclose(fp_in);
+        free(head);
+        return 2;
+    }
 
-    // free all memory
+    int failed = pgm_img_inv(fp_in, fp_out, head);
     fclose(fp_in);
-    fclose(fp_out);
-    free(img_head);
-
+    free(head);
+    if (fclose(fp_out) == EOF || failed) {
+        fprintf(stderr, "Failed to read or write image samples\n");
+        return 4;
+    }
     return 0;
 }
-
